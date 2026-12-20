@@ -1,0 +1,408 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestConstantsAndEnumNames(t: ^testing.Test) {
+	t.Equal(LLAMA_TOKEN_NULL, -1)
+	t.Equal(DEFAULT_SEED, 0xFFFFFFFF as U32)
+	t.Equal(LLAMA_DEFAULT_SEED, 4294967295 as I64)
+
+	t.Equal(LLAMA_SPLIT_MODE_NONE, 0)
+	t.Equal(LLAMA_SPLIT_MODE_LAYER, 1)
+	t.Equal(LLAMA_SPLIT_MODE_ROW, 2)
+	t.Equal(LLAMA_SPLIT_MODE_TENSOR, 3)
+
+	t.Equal(LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED, -1)
+	t.Equal(LLAMA_ROPE_SCALING_TYPE_NONE, 0)
+	t.Equal(LLAMA_ROPE_SCALING_TYPE_LINEAR, 1)
+	t.Equal(LLAMA_ROPE_SCALING_TYPE_YARN, 2)
+	t.Equal(LLAMA_ROPE_SCALING_TYPE_LONGROPE, 3)
+
+	t.Equal(LLAMA_POOLING_TYPE_UNSPECIFIED, -1)
+	t.Equal(LLAMA_POOLING_TYPE_NONE, 0)
+	t.Equal(LLAMA_POOLING_TYPE_MEAN, 1)
+	t.Equal(LLAMA_POOLING_TYPE_CLS, 2)
+	t.Equal(LLAMA_POOLING_TYPE_LAST, 3)
+	t.Equal(LLAMA_POOLING_TYPE_RANK, 4)
+
+	t.Equal(LLAMA_FLASH_ATTN_TYPE_AUTO, -1)
+	t.Equal(LLAMA_FLASH_ATTN_TYPE_DISABLED, 0)
+	t.Equal(LLAMA_FLASH_ATTN_TYPE_ENABLED, 1)
+
+	t.Equal(LLAMA_PROCESS_TYPE_ENCODE, 0)
+	t.Equal(LLAMA_PROCESS_TYPE_DECODE, 1)
+
+	// Symbolic error code names
+	t.Equal(ErrorCodeName(ERR_LIBRARY_NOT_FOUND), "ERR_LIBRARY_NOT_FOUND")
+	t.Equal(ErrorCodeName(ERR_SYMBOL_NOT_FOUND), "ERR_SYMBOL_NOT_FOUND")
+	t.Equal(ErrorCodeName(ERR_OBJECT_RELEASED), "ERR_OBJECT_RELEASED")
+	t.Equal(ErrorCodeName(ERR_INVALID_ARGUMENT), "ERR_INVALID_ARGUMENT")
+	t.Equal(ErrorCodeName(ERR_MODEL_LOAD_FAILED), "ERR_MODEL_LOAD_FAILED")
+	t.Equal(ErrorCodeName(ERR_CONTEXT_INIT_FAILED), "ERR_CONTEXT_INIT_FAILED")
+	t.Equal(ErrorCodeName(ERR_TOKENIZE_FAILED), "ERR_TOKENIZE_FAILED")
+	t.Equal(ErrorCodeName(ERR_DETOKENIZE_FAILED), "ERR_DETOKENIZE_FAILED")
+	t.Equal(ErrorCodeName(ERR_DECODE_FAILED), "ERR_DECODE_FAILED")
+	t.Equal(ErrorCodeName(ERR_SAMPLER_FAILED), "ERR_SAMPLER_FAILED")
+	t.Equal(ErrorCodeName(ERR_BATCH_FAILED), "ERR_BATCH_FAILED")
+	t.Equal(ErrorCodeName(ERR_KV_CACHE_FULL), "ERR_KV_CACHE_FULL")
+	t.Equal(ErrorCodeName(-999), "ERR_UNKNOWN")
+
+	// Enum name helpers
+	t.Equal(SplitModeName(LLAMA_SPLIT_MODE_NONE), "None")
+	t.Equal(SplitModeName(LLAMA_SPLIT_MODE_LAYER), "Layer")
+	t.Equal(SplitModeName(LLAMA_SPLIT_MODE_ROW), "Row")
+	t.Equal(SplitModeName(LLAMA_SPLIT_MODE_TENSOR), "Tensor")
+	t.Equal(SplitModeName(99), "Unknown")
+
+	t.Equal(RopeScalingTypeName(LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED), "Unspecified")
+	t.Equal(RopeScalingTypeName(LLAMA_ROPE_SCALING_TYPE_LINEAR), "Linear")
+	t.Equal(RopeScalingTypeName(LLAMA_ROPE_SCALING_TYPE_YARN), "YaRN")
+	t.Equal(RopeScalingTypeName(LLAMA_ROPE_SCALING_TYPE_LONGROPE), "LongRoPE")
+	t.Equal(RopeScalingTypeName(99), "Unknown")
+
+	t.Equal(PoolingTypeName(LLAMA_POOLING_TYPE_MEAN), "Mean")
+	t.Equal(PoolingTypeName(LLAMA_POOLING_TYPE_CLS), "CLS")
+	t.Equal(PoolingTypeName(LLAMA_POOLING_TYPE_LAST), "Last")
+	t.Equal(PoolingTypeName(99), "Unknown")
+
+	t.Equal(FlashAttnTypeName(LLAMA_FLASH_ATTN_TYPE_AUTO), "Auto")
+	t.Equal(FlashAttnTypeName(LLAMA_FLASH_ATTN_TYPE_DISABLED), "Disabled")
+	t.Equal(FlashAttnTypeName(LLAMA_FLASH_ATTN_TYPE_ENABLED), "Enabled")
+	t.Equal(FlashAttnTypeName(99), "Unknown")
+
+	t.Equal(VocabTypeName(LLAMA_VOCAB_TYPE_SPM), "SPM")
+	t.Equal(VocabTypeName(LLAMA_VOCAB_TYPE_BPE), "BPE")
+	t.Equal(VocabTypeName(99), "Unknown")
+
+	t.Equal(ProcessTypeName(LLAMA_PROCESS_TYPE_ENCODE), "Encode")
+	t.Equal(ProcessTypeName(LLAMA_PROCESS_TYPE_DECODE), "Decode")
+	t.Equal(ProcessTypeName(99), "Unknown")
+
+	// Decode status descriptions
+	t.Equal(DecodeStatusDescription(0), "success")
+	t.Assert(DecodeStatusDescription(1).Contains("KV cache"))
+	t.Equal(DecodeStatusDescription(2), "aborted")
+	t.Equal(DecodeStatusDescription(-1), "invalid input batch")
+	t.Equal(DecodeStatusDescription(-2), "fatal decode error")
+}
+
+@Test
+fun TestStructAbiLayouts(t: ^testing.Test) {
+	let ptrSize = SizeOf[USize]()
+
+	// llama_token_data: { id: I32, logit: F32, p: F32 } -> 12 bytes
+	t.Equal(SizeOf[llama_token_data](), 12)
+	t.Equal(OffsetOf[llama_token_data]("id"), 0)
+	t.Equal(OffsetOf[llama_token_data]("logit"), 4)
+	t.Equal(OffsetOf[llama_token_data]("p"), 8)
+
+	// llama_batch: { n_tokens: I32, token: ?*llama_token, embd: ?*F32, ... }
+	t.Equal(OffsetOf[llama_batch]("n_tokens"), 0)
+	t.Equal(OffsetOf[llama_batch]("token"), ptrSize)
+	t.Equal(OffsetOf[llama_batch]("embd"), 2 * ptrSize)
+	t.Assert(SizeOf[llama_batch]() >= 7 * ptrSize)
+
+	// llama_chat_message: { role: ?*U8, content: ?*U8 }
+	t.Equal(SizeOf[llama_chat_message](), 2 * ptrSize)
+	t.Equal(OffsetOf[llama_chat_message]("role"), 0)
+	t.Equal(OffsetOf[llama_chat_message]("content"), ptrSize)
+
+	// llama_embd: { data: ?*F32, n_rows: USize, n_embd: USize }
+	t.Equal(SizeOf[llama_embd](), 3 * ptrSize)
+	t.Equal(OffsetOf[llama_embd]("data"), 0)
+	t.Equal(OffsetOf[llama_embd]("n_rows"), ptrSize)
+	t.Equal(OffsetOf[llama_embd]("n_embd"), 2 * ptrSize)
+
+	// llama_model_params & llama_context_params & llama_sampler_chain_params
+	t.Equal(OffsetOf[llama_model_params]("devices"), 0)
+	t.Assert(SizeOf[llama_model_params]() >= 6 * ptrSize)
+	t.Equal(OffsetOf[llama_context_params]("n_ctx"), 0)
+	t.Assert(SizeOf[llama_context_params]() >= 12 * 4)
+	t.Assert(SizeOf[llama_sampler_chain_params]() >= 1)
+}
+
+@Test
+fun TestLlamaErrorHelpers(t: ^testing.Test) {
+	let loadErr = LoadError.New(ERR_LIBRARY_NOT_FOUND, "llama.dll not found")
+	let wrapped = LlamaError.FromLoadError(loadErr)
+	t.Assert(wrapped.IsLibraryMissing())
+	t.Assert(!wrapped.IsObjectReleased())
+	t.Assert(wrapped.ToString().Contains("ERR_LIBRARY_NOT_FOUND"))
+	t.Assert(wrapped.ToString().Contains("llama.dll not found"))
+
+	let relErr = LlamaError.New(ERR_OBJECT_RELEASED, "model released")
+	t.Assert(relErr.IsObjectReleased())
+	t.Assert(!relErr.IsLibraryMissing())
+	t.Assert(relErr.ToString().Contains("ERR_OBJECT_RELEASED"))
+
+	let nativeErr = LlamaError.FromNative(ERR_KV_CACHE_FULL, 1, DecodeStatusDescription(1))
+	t.Equal(nativeErr.nativeCode, 1)
+	t.Assert(nativeErr.ToString().Contains("native=1"))
+	t.Assert(nativeErr.ToString().Contains("ERR_KV_CACHE_FULL"))
+}
+
+@Test
+fun TestModelOptionsValidationAndApply(t: ^testing.Test) {
+	let defOpts = ModelOptions.Default()
+	match defOpts.Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(e) => t.Fail("default ModelOptions should be valid: " + e.ToString())
+	}
+
+	var badGpu = ModelOptions.Default()
+	badGpu.nGpuLayers = -2
+	match badGpu.Validate() {
+		.Ok(_) => t.Fail("expected invalid nGpuLayers error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badMain = ModelOptions.Default()
+	badMain.mainGpu = -1
+	match badMain.Validate() {
+		.Ok(_) => t.Fail("expected invalid mainGpu error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badSplit = ModelOptions.Default()
+	badSplit.splitMode = 99
+	match badSplit.Validate() {
+		.Ok(_) => t.Fail("expected invalid splitMode error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	// Verify ApplyTo maps high-level options cleanly onto C struct
+	let baseParams = llama_model_params{
+		devices: .None
+		tensor_buft_overrides: .None
+		n_gpu_layers: 0
+		split_mode: LLAMA_SPLIT_MODE_NONE
+		load_mode: 0
+		lazy_mode: 0
+		main_gpu: 0
+		tensor_split: .None
+		progress_callback: .None
+		progress_callback_user_data: .None
+		kv_overrides: .None
+		vocab_only: false
+		check_tensors: false
+		use_extra_bufts: false
+		no_host: false
+		no_alloc: false
+		load_mtp: false
+	}
+	var custom = ModelOptions.Default()
+	custom.nGpuLayers = 32
+	custom.splitMode = LLAMA_SPLIT_MODE_ROW
+	custom.mainGpu = 1
+	custom.vocabOnly = true
+	custom.checkTensors = true
+	let applied = custom.ApplyTo(baseParams)
+	t.Equal(applied.n_gpu_layers, 32)
+	t.Equal(applied.split_mode, LLAMA_SPLIT_MODE_ROW)
+	t.Equal(applied.main_gpu, 1)
+	t.Assert(applied.vocab_only)
+	t.Assert(applied.check_tensors)
+	t.Assert(applied.use_extra_bufts)
+}
+
+@Test
+fun TestContextOptionsValidationAndApply(t: ^testing.Test) {
+	let defOpts = ContextOptions.Default()
+	match defOpts.Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(e) => t.Fail("default ContextOptions should be valid: " + e.ToString())
+	}
+
+	var badUbatch = ContextOptions.Default()
+	badUbatch.nBatch = 256
+	badUbatch.nUbatch = 512
+	match badUbatch.Validate() {
+		.Ok(_) => t.Fail("expected nUbatch > nBatch error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badSeq = ContextOptions.Default()
+	badSeq.nSeqMax = 0
+	match badSeq.Validate() {
+		.Ok(_) => t.Fail("expected nSeqMax == 0 error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badThreads = ContextOptions.Default()
+	badThreads.nThreads = -1
+	match badThreads.Validate() {
+		.Ok(_) => t.Fail("expected negative nThreads error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badRope = ContextOptions.Default()
+	badRope.ropeFreqBase = -1.0
+	match badRope.Validate() {
+		.Ok(_) => t.Fail("expected negative ropeFreqBase error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+}
+
+@Test
+fun TestSamplerAndGenerateOptionsValidation(t: ^testing.Test) {
+	match SamplerOptions.Default().Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(e) => t.Fail("default SamplerOptions should be valid: " + e.ToString())
+	}
+
+	let greedy = SamplerOptions.Greedy()
+	t.Assert(greedy.greedy)
+	t.Equal(greedy.temperature, 0.0 as F32)
+	match greedy.Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(e) => t.Fail("greedy SamplerOptions should be valid: " + e.ToString())
+	}
+
+	var badTemp = SamplerOptions.Default()
+	badTemp.temperature = -0.1
+	match badTemp.Validate() {
+		.Ok(_) => t.Fail("expected invalid temperature")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badTopP = SamplerOptions.Default()
+	badTopP.topP = 1.5
+	match badTopP.Validate() {
+		.Ok(_) => t.Fail("expected invalid topP")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badMinP = SamplerOptions.Default()
+	badMinP.minP = -0.05
+	match badMinP.Validate() {
+		.Ok(_) => t.Fail("expected invalid minP")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badRepeat = SamplerOptions.Default()
+	badRepeat.repeatPenalty = 0.0
+	match badRepeat.Validate() {
+		.Ok(_) => t.Fail("expected invalid repeatPenalty")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	match GenerateOptions.Default().Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(e) => t.Fail("default GenerateOptions should be valid: " + e.ToString())
+	}
+
+	var badGen = GenerateOptions.Default()
+	badGen.maxTokens = -5
+	match badGen.Validate() {
+		.Ok(_) => t.Fail("expected invalid maxTokens")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badSeq = GenerateOptions.Default()
+	badSeq.seqId = -1
+	match badSeq.Validate() {
+		.Ok(_) => t.Fail("expected invalid seqId")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+}
+
+@Test
+fun TestLibraryCandidatesAndGracefulErrors(t: ^testing.Test) {
+	// Windows candidate ordering + deduplication
+	let winList = ResolveLibraryCandidates("custom\\llama.dll", "env\\llama.dll", "windows")
+	t.Assert(winList.Len() >= 4)
+	t.Equal(winList[0], "custom\\llama.dll")
+	t.Equal(winList[1], "env\\llama.dll")
+	t.Equal(winList[2], "llama.dll")
+
+	// Linux candidate ordering
+	let linuxList = ResolveLibraryCandidates("", "", "linux")
+	t.Assert(linuxList.Len() >= 2)
+	t.Equal(linuxList[0], "libllama.so")
+
+	// macOS candidate ordering
+	let macList = ResolveLibraryCandidates("", "", "macos")
+	t.Assert(macList.Len() >= 2)
+	t.Equal(macList[0], "libllama.dylib")
+
+	// Loading a nonexistent explicit library fails cleanly with ERR_LIBRARY_NOT_FOUND
+	match LoadApi("__lin_nonexistent_llama_library_12345.dll") {
+		.Ok(_) => t.Fail("expected LoadApi to fail for nonexistent path")
+		.Err(e) => {
+			t.Equal(e.code, ERR_LIBRARY_NOT_FOUND)
+			t.Assert(e.ToString().Len() > 0)
+		}
+	}
+
+	// Argument validation happens before attempting to load native library
+	match Model.LoadFromFile("") {
+		.Ok(_) => t.Fail("expected empty path error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badModelOpts = ModelOptions.Default()
+	badModelOpts.nGpuLayers = -99
+	match Model.LoadFromFileWithOptions("fake.gguf", badModelOpts) {
+		.Ok(_) => t.Fail("expected invalid model options error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	var badSamplerOpts = SamplerOptions.Default()
+	badSamplerOpts.topP = 0.0
+	match SamplerChain.FromOptions(badSamplerOpts, 32000) {
+		.Ok(_) => t.Fail("expected invalid sampler options error")
+		.Err(e) => t.Equal(e.code, ERR_INVALID_ARGUMENT)
+	}
+
+	// Graceful failure when native library is absent
+	if !IsAvailable() {
+		match BackendInit() {
+			.Ok(_) => t.Fail("expected ERR_LIBRARY_NOT_FOUND when llama library is absent")
+			.Err(e) => t.Assert(e.IsLibraryMissing())
+		}
+		match Model.LoadFromFile("nonexistent.gguf") {
+			.Ok(_) => t.Fail("expected ERR_LIBRARY_NOT_FOUND when llama library is absent")
+			.Err(e) => t.Assert(e.IsLibraryMissing())
+		}
+		match SamplerChain.Create(true) {
+			.Ok(_) => t.Fail("expected ERR_LIBRARY_NOT_FOUND when llama library is absent")
+			.Err(e) => t.Assert(e.IsLibraryMissing())
+		}
+	}
+}
+
+@Test
+fun TestOptionalLiveLibraryCapabilities(t: ^testing.Test) {
+	if !IsAvailable() { return }
+
+	match BackendInit() {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("BackendInit failed: " + e.ToString())
+	}
+	defer {
+		_ = BackendFree()
+	}
+
+	match MaxDevices() {
+		.Ok(n) => t.Assert(n >= 0)
+		.Err(e) => t.Fail("MaxDevices failed: " + e.ToString())
+	}
+
+	match SamplerChain.FromOptions(SamplerOptions.Greedy(), 32000) {
+		.Ok(chain) => {
+			defer chain.Release()
+			match chain.Len() {
+				.Ok(n) => t.Equal(n, 1)
+				.Err(e) => t.Fail("SamplerChain.Len failed: " + e.ToString())
+			}
+			chain.Release()
+			t.Assert(chain.IsReleased())
+			match chain.Len() {
+				.Ok(_) => t.Fail("expected ERR_OBJECT_RELEASED after Release")
+				.Err(e) => t.Assert(e.IsObjectReleased())
+			}
+		}
+		.Err(e) => t.Fail("SamplerChain.FromOptions failed: " + e.ToString())
+	}
+}

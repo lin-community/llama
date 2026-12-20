@@ -1,0 +1,1368 @@
+//! Idiomatic high-level Lin wrappers for `llama.cpp` built on `bindgen`-generated `src/raw.lin`.
+
+import std.ffi
+
+// --- Binding Error Codes ---
+
+// Note: ERR_LIBRARY_NOT_FOUND (-1) and ERR_SYMBOL_NOT_FOUND (-2) are generated in `src/raw.lin`.
+
+pub const ERR_OBJECT_RELEASED: I32 = -3
+pub const ERR_INVALID_ARGUMENT: I32 = -4
+pub const ERR_MODEL_LOAD_FAILED: I32 = -5
+pub const ERR_CONTEXT_INIT_FAILED: I32 = -6
+pub const ERR_TOKENIZE_FAILED: I32 = -7
+pub const ERR_DETOKENIZE_FAILED: I32 = -8
+pub const ERR_DECODE_FAILED: I32 = -9
+pub const ERR_SAMPLER_FAILED: I32 = -10
+pub const ERR_BATCH_FAILED: I32 = -11
+pub const ERR_KV_CACHE_FULL: I32 = -12
+
+/// Default seed constant (`UINT32_MAX`).
+pub const DEFAULT_SEED: U32 = 0xFFFFFFFF
+
+/// Returns a human-readable symbolic name for a `llama` binding error code.
+pub fun ErrorCodeName(code: I32) -> String {
+	match code {
+		-1 => "ERR_LIBRARY_NOT_FOUND"
+		-2 => "ERR_SYMBOL_NOT_FOUND"
+		-3 => "ERR_OBJECT_RELEASED"
+		-4 => "ERR_INVALID_ARGUMENT"
+		-5 => "ERR_MODEL_LOAD_FAILED"
+		-6 => "ERR_CONTEXT_INIT_FAILED"
+		-7 => "ERR_TOKENIZE_FAILED"
+		-8 => "ERR_DETOKENIZE_FAILED"
+		-9 => "ERR_DECODE_FAILED"
+		-10 => "ERR_SAMPLER_FAILED"
+		-11 => "ERR_BATCH_FAILED"
+		-12 => "ERR_KV_CACHE_FULL"
+		_ => "ERR_UNKNOWN"
+	}
+}
+
+/// Returns a human-readable name for a `llama_split_mode` value.
+pub fun SplitModeName(mode: llama_split_mode) -> String {
+	match mode {
+		0 => "None"
+		1 => "Layer"
+		2 => "Row"
+		3 => "Tensor"
+		_ => "Unknown"
+	}
+}
+
+/// Returns a human-readable name for a `llama_rope_scaling_type` value.
+pub fun RopeScalingTypeName(scaling: llama_rope_scaling_type) -> String {
+	match scaling {
+		-1 => "Unspecified"
+		0 => "None"
+		1 => "Linear"
+		2 => "YaRN"
+		3 => "LongRoPE"
+		_ => "Unknown"
+	}
+}
+
+/// Returns a human-readable name for a `llama_pooling_type` value.
+pub fun PoolingTypeName(pooling: llama_pooling_type) -> String {
+	match pooling {
+		-1 => "Unspecified"
+		0 => "None"
+		1 => "Mean"
+		2 => "CLS"
+		3 => "Last"
+		4 => "Rank"
+		_ => "Unknown"
+	}
+}
+
+/// Returns a human-readable name for a `llama_flash_attn_type` value.
+pub fun FlashAttnTypeName(fa: llama_flash_attn_type) -> String {
+	match fa {
+		-1 => "Auto"
+		0 => "Disabled"
+		1 => "Enabled"
+		_ => "Unknown"
+	}
+}
+
+/// Returns a human-readable name for a `llama_vocab_type` value.
+pub fun VocabTypeName(vt: llama_vocab_type) -> String {
+	match vt {
+		0 => "None"
+		1 => "SPM"
+		2 => "BPE"
+		3 => "WPM"
+		4 => "UGM"
+		5 => "RWKV"
+		6 => "PLaMo2"
+		_ => "Unknown"
+	}
+}
+
+/// Returns a human-readable name for a `llama_process_type` value.
+pub fun ProcessTypeName(pt: llama_process_type) -> String {
+	match pt {
+		0 => "Encode"
+		1 => "Decode"
+		_ => "Unknown"
+	}
+}
+
+/// Describes the integer return code of `llama_process` / `llama_decode`.
+pub fun DecodeStatusDescription(status: I32) -> String {
+	if status == 0 { return "success" }
+	if status == 1 { return "could not find a KV cache slot for the batch" }
+	if status == 2 { return "aborted" }
+	if status == -1 { return "invalid input batch" }
+	if status < -1 { return "fatal decode error" }
+	"unknown decode status"
+}
+
+/// Structured error returned by `llama` loader, model/context creation, tokenization, sampling, and decoding.
+pub struct LlamaError {
+	pub code: I32
+	pub nativeCode: I32
+	pub message: String
+}
+
+def LlamaError {
+	/// Constructs a binding error with an explicit error code and message.
+	pub fun New(code: I32, message: String) -> LlamaError {
+		LlamaError{ code: code; nativeCode: 0; message: message }
+	}
+
+	/// Wraps a dynamic library `LoadError` into a `LlamaError`.
+
+	pub fun FromLoadError(err: LoadError) -> LlamaError {
+		LlamaError{ code: err.code; nativeCode: 0; message: err.message }
+	}
+
+	/// Constructs an error carrying a native `llama.cpp` status code.
+
+	pub fun FromNative(code: I32, nativeCode: I32, message: String) -> LlamaError {
+		LlamaError{ code: code; nativeCode: nativeCode; message: message }
+	}
+
+	/// Returns `true` if the `llama` shared library could not be loaded.
+
+	pub fun IsLibraryMissing(self) -> Bool {
+		self.code == ERR_LIBRARY_NOT_FOUND
+	}
+
+	/// Returns `true` if an operation was attempted on an already-released handle.
+
+	pub fun IsObjectReleased(self) -> Bool {
+		self.code == ERR_OBJECT_RELEASED
+	}
+
+	/// Formats the error as a readable diagnostic string.
+
+	pub fun ToString(self) -> String {
+		let name = ErrorCodeName(self.code)
+		if self.nativeCode != 0 {
+			return name + "(" + I64ToString(self.code as I64) + ", native=" + I64ToString(self.nativeCode as I64) + "): " + self.message
+		}
+		name + "(" + I64ToString(self.code as I64) + "): " + self.message
+	}
+}
+
+// --- Internal Helpers ---
+
+fun LoadLlamaApi(libPath: String) -> ^Api ! LlamaError {
+	match LoadApi(libPath) {
+		.Ok(api) => .Ok(api)
+		.Err(e) => .Err(LlamaError.FromLoadError(e))
+	}
+}
+
+// --- Backend & Hardware Capability Queries ---
+
+/// Initializes the `llama.cpp` backend.
+pub fun BackendInit() -> Unit ! LlamaError {
+	let api = try LoadLlamaApi("")
+	api.llama_backend_init()
+	.Ok(.())
+}
+
+/// Frees the `llama.cpp` backend resources.
+pub fun BackendFree() -> Unit ! LlamaError {
+	let api = try LoadLlamaApi("")
+	api.llama_backend_free()
+	.Ok(.())
+}
+
+/// Returns `true` if the loaded `llama.cpp` build supports mmap.
+pub fun SupportsMmap() -> Bool ! LlamaError {
+	let api = try LoadLlamaApi("")
+	.Ok(api.llama_supports_mmap())
+}
+
+/// Returns `true` if the loaded `llama.cpp` build supports mlock.
+pub fun SupportsMlock() -> Bool ! LlamaError {
+	let api = try LoadLlamaApi("")
+	.Ok(api.llama_supports_mlock())
+}
+
+/// Returns `true` if the loaded `llama.cpp` build supports GPU offloading.
+pub fun SupportsGpuOffload() -> Bool ! LlamaError {
+	let api = try LoadLlamaApi("")
+	.Ok(api.llama_supports_gpu_offload())
+}
+
+/// Returns `true` if the loaded `llama.cpp` build supports RPC backends.
+pub fun SupportsRpc() -> Bool ! LlamaError {
+	let api = try LoadLlamaApi("")
+	.Ok(api.llama_supports_rpc())
+}
+
+/// Returns the maximum number of backend devices supported by `llama.cpp`.
+pub fun MaxDevices() -> USize ! LlamaError {
+	let api = try LoadLlamaApi("")
+	.Ok(api.llama_max_devices())
+}
+
+// --- Configuration Options ---
+
+/// High-level model loading options applied onto `llama_model_params`.
+pub struct ModelOptions {
+	pub nGpuLayers: I32
+	pub splitMode: llama_split_mode
+	pub mainGpu: I32
+	pub vocabOnly: Bool
+	pub checkTensors: Bool
+	pub useExtraBufts: Bool
+	pub noHost: Bool
+	pub noAlloc: Bool
+}
+
+def ModelOptions {
+	/// Returns conservative default model options (CPU-safe, layer split, extra bufts enabled).
+	pub fun Default() -> ModelOptions {
+		ModelOptions{
+			nGpuLayers: 0
+			splitMode: LLAMA_SPLIT_MODE_LAYER
+			mainGpu: 0
+			vocabOnly: false
+			checkTensors: false
+			useExtraBufts: true
+			noHost: false
+			noAlloc: false
+		}
+	}
+
+	/// Validates model options before calling into native `llama.cpp`.
+
+	pub fun Validate(self) -> Unit ! LlamaError {
+		if self.nGpuLayers < -1 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "nGpuLayers must be >= -1"))
+		}
+		if self.mainGpu < 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "mainGpu must be >= 0"))
+		}
+		if self.splitMode < LLAMA_SPLIT_MODE_NONE || self.splitMode > LLAMA_SPLIT_MODE_TENSOR {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "invalid splitMode"))
+		}
+		.Ok(.())
+	}
+
+	/// Applies these high-level options onto a native `llama_model_params` struct and returns it.
+
+	pub fun ApplyTo(self, params: llama_model_params) -> llama_model_params {
+		var out = params
+		out.n_gpu_layers = self.nGpuLayers
+		out.split_mode = self.splitMode
+		out.main_gpu = self.mainGpu
+		out.vocab_only = self.vocabOnly
+		out.check_tensors = self.checkTensors
+		out.use_extra_bufts = self.useExtraBufts
+		out.no_host = self.noHost
+		out.no_alloc = self.noAlloc
+		out
+	}
+}
+
+/// High-level context creation options applied onto `llama_context_params`.
+pub struct ContextOptions {
+	pub nCtx: U32
+	pub nBatch: U32
+	pub nUbatch: U32
+	pub nSeqMax: U32
+	pub nThreads: I32
+	pub nThreadsBatch: I32
+	pub ropeScalingType: llama_rope_scaling_type
+	pub poolingType: llama_pooling_type
+	pub flashAttnType: llama_flash_attn_type
+	pub ropeFreqBase: F32
+	pub ropeFreqScale: F32
+	pub embeddings: Bool
+	pub offloadKqv: Bool
+	pub noPerf: Bool
+}
+
+def ContextOptions {
+	/// Returns default context options (2048 context, 512 batch, 4 threads).
+	pub fun Default() -> ContextOptions {
+		ContextOptions{
+			nCtx: 2048
+			nBatch: 512
+			nUbatch: 512
+			nSeqMax: 1
+			nThreads: 4
+			nThreadsBatch: 4
+			ropeScalingType: LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED
+			poolingType: LLAMA_POOLING_TYPE_UNSPECIFIED
+			flashAttnType: LLAMA_FLASH_ATTN_TYPE_AUTO
+			ropeFreqBase: 0.0
+			ropeFreqScale: 0.0
+			embeddings: false
+			offloadKqv: true
+			noPerf: true
+		}
+	}
+
+	/// Validates context options before calling into native `llama.cpp`.
+
+	pub fun Validate(self) -> Unit ! LlamaError {
+		if self.nBatch > 0 && self.nUbatch > self.nBatch {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "nUbatch must not exceed nBatch"))
+		}
+		if self.nSeqMax == 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "nSeqMax must be >= 1"))
+		}
+		if self.nThreads < 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "nThreads must be >= 0"))
+		}
+		if self.nThreadsBatch < 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "nThreadsBatch must be >= 0"))
+		}
+		if self.ropeFreqBase < 0.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "ropeFreqBase must be >= 0"))
+		}
+		if self.ropeFreqScale < 0.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "ropeFreqScale must be >= 0"))
+		}
+		.Ok(.())
+	}
+
+	/// Applies these high-level options onto a native `llama_context_params` struct and returns it.
+
+	pub fun ApplyTo(self, params: llama_context_params) -> llama_context_params {
+		var out = params
+		out.n_ctx = self.nCtx
+		out.n_batch = self.nBatch
+		out.n_ubatch = self.nUbatch
+		out.n_seq_max = self.nSeqMax
+		if self.nThreads > 0 {
+			out.n_threads = self.nThreads
+		}
+		if self.nThreadsBatch > 0 {
+			out.n_threads_batch = self.nThreadsBatch
+		}
+		out.rope_scaling_type = self.ropeScalingType
+		out.pooling_type = self.poolingType
+		out.flash_attn_type = self.flashAttnType
+		out.rope_freq_base = self.ropeFreqBase
+		out.rope_freq_scale = self.ropeFreqScale
+		out.embeddings = self.embeddings
+		out.offload_kqv = self.offloadKqv
+		out.no_perf = self.noPerf
+		out
+	}
+}
+
+/// High-level sampler chain configuration.
+pub struct SamplerOptions {
+	pub temperature: F32
+	pub topK: I32
+	pub topP: F32
+	pub minP: F32
+	pub repeatPenalty: F32
+	pub frequencyPenalty: F32
+	pub presencePenalty: F32
+	pub penaltyLastN: I32
+	pub seed: U32
+	pub greedy: Bool
+	pub noPerf: Bool
+}
+
+def SamplerOptions {
+	/// Returns default stochastic sampling options (temp=0.8, top_k=40, top_p=0.95, min_p=0.05).
+	pub fun Default() -> SamplerOptions {
+		SamplerOptions{
+			temperature: 0.8
+			topK: 40
+			topP: 0.95
+			minP: 0.05
+			repeatPenalty: 1.0
+			frequencyPenalty: 0.0
+			presencePenalty: 0.0
+			penaltyLastN: 64
+			seed: DEFAULT_SEED
+			greedy: false
+			noPerf: true
+		}
+	}
+
+	/// Returns deterministic greedy sampling options.
+
+	pub fun Greedy() -> SamplerOptions {
+		SamplerOptions{
+			temperature: 0.0
+			topK: 0
+			topP: 1.0
+			minP: 0.0
+			repeatPenalty: 1.0
+			frequencyPenalty: 0.0
+			presencePenalty: 0.0
+			penaltyLastN: 0
+			seed: DEFAULT_SEED
+			greedy: true
+			noPerf: true
+		}
+	}
+
+	/// Validates sampler options.
+
+	pub fun Validate(self) -> Unit ! LlamaError {
+		if self.temperature < 0.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "temperature must be >= 0"))
+		}
+		if self.topK < 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "topK must be >= 0"))
+		}
+		if self.topP <= 0.0 || self.topP > 1.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "topP must be in (0, 1]"))
+		}
+		if self.minP < 0.0 || self.minP > 1.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "minP must be in [0, 1]"))
+		}
+		if self.repeatPenalty <= 0.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "repeatPenalty must be > 0"))
+		}
+		if self.penaltyLastN < -1 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "penaltyLastN must be >= -1"))
+		}
+		.Ok(.())
+	}
+}
+
+/// High-level text generation options.
+pub struct GenerateOptions {
+	pub maxTokens: I32
+	pub addSpecial: Bool
+	pub parseSpecial: Bool
+	pub stopOnEog: Bool
+	pub seqId: llama_seq_id
+}
+
+def GenerateOptions {
+	/// Returns default text generation options (up to 128 tokens, add special BOS, stop on EOG).
+	pub fun Default() -> GenerateOptions {
+		GenerateOptions{
+			maxTokens: 128
+			addSpecial: true
+			parseSpecial: true
+			stopOnEog: true
+			seqId: 0
+		}
+	}
+
+	/// Validates text generation options.
+
+	pub fun Validate(self) -> Unit ! LlamaError {
+		if self.maxTokens < 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "maxTokens must be >= 0"))
+		}
+		if self.seqId < 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "seqId must be >= 0"))
+		}
+		.Ok(.())
+	}
+}
+
+// --- Vocab / Tokenizer ---
+
+struct VocabState {
+	api: ^Api
+	handle: ?*llama_vocab
+}
+
+/// Borrowed view of a model's vocabulary and tokenizer (`llama_vocab`).
+/// Lifetime is tied to the parent `Model`.
+pub struct Vocab {
+	state: ^VocabState
+}
+
+def Vocab {
+	/// Wraps a raw `llama_vocab` pointer.
+	pub fun FromRaw(api: ^Api, handle: ?*llama_vocab) -> Vocab ! LlamaError {
+		match handle {
+			.Some(_) => .Ok(Vocab{ state: box VocabState{ api: api; handle: handle } })
+			.None => .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "vocab handle is null"))
+		}
+	}
+
+	/// Returns the underlying raw `llama_vocab` pointer.
+
+	pub fun Raw(self) -> ?*llama_vocab {
+		self.state.handle
+	}
+
+	/// Returns the number of tokens in the vocabulary.
+
+	pub fun NTokens(self) -> I32 {
+		self.state.api.llama_vocab_n_tokens(self.state.handle)
+	}
+
+	/// Returns the vocabulary type (`LLAMA_VOCAB_TYPE_*`).
+
+	pub fun VocabType(self) -> llama_vocab_type {
+		self.state.api.llama_vocab_type(self.state.handle)
+	}
+
+	/// Returns the BOS (beginning-of-sequence) token ID.
+
+	pub fun BosToken(self) -> llama_token {
+		self.state.api.llama_vocab_bos(self.state.handle)
+	}
+
+	/// Returns the EOS (end-of-sequence) token ID.
+
+	pub fun EosToken(self) -> llama_token {
+		self.state.api.llama_vocab_eos(self.state.handle)
+	}
+
+	/// Returns the EOT (end-of-turn) token ID.
+
+	pub fun EotToken(self) -> llama_token {
+		self.state.api.llama_vocab_eot(self.state.handle)
+	}
+
+	/// Returns the newline token ID.
+
+	pub fun NlToken(self) -> llama_token {
+		self.state.api.llama_vocab_nl(self.state.handle)
+	}
+
+	/// Returns the padding token ID.
+
+	pub fun PadToken(self) -> llama_token {
+		self.state.api.llama_vocab_pad(self.state.handle)
+	}
+
+	/// Returns `true` if `token` is an end-of-generation token.
+
+	pub fun IsEog(self, token: llama_token) -> Bool {
+		self.state.api.llama_vocab_is_eog(self.state.handle, token)
+	}
+
+	/// Returns `true` if `token` is a control token.
+
+	pub fun IsControl(self, token: llama_token) -> Bool {
+		self.state.api.llama_vocab_is_control(self.state.handle, token)
+	}
+
+	/// Tokenizes UTF-8 `text` into a list of `llama_token` IDs.
+
+	pub fun Tokenize(self, text: String, addSpecial: Bool, parseSpecial: Bool) -> List[llama_token] ! LlamaError {
+		let textLen = text.Len()
+		let ctext = unsafe ffi.ToCString(text)
+		defer {
+			unsafe ffi.Free(ctext as *ffi.CVoid)
+		}
+
+		// Probe required token count by passing NULL buffer and 0 capacity.
+		let probe = self.state.api.llama_tokenize(self.state.handle, .Some(ctext), textLen as I32, .None, 0, addSpecial, parseSpecial)
+		let needed = if probe < 0 { -probe } else { probe }
+		if needed == 0 {
+			let empty: List[llama_token] = []
+			return .Ok(empty)
+		}
+
+		let byteCount = needed as I64 * SizeOf[llama_token]() as I64
+		let buf = unsafe ffi.AllocBytes(byteCount)
+		defer {
+			unsafe ffi.Free(buf)
+		}
+		let tokPtr = buf as *llama_token
+
+		let count = self.state.api.llama_tokenize(self.state.handle, .Some(ctext), textLen as I32, .Some(tokPtr), needed, addSpecial, parseSpecial)
+		if count < 0 {
+			return .Err(LlamaError.FromNative(ERR_TOKENIZE_FAILED, count, "llama_tokenize failed"))
+		}
+
+		let out: List[llama_token] = []
+		var i: I64 = 0
+		for i < count as I64 {
+			out.Push(unsafe tokPtr[i])
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	/// Converts a single `token` ID into its UTF-8 text piece.
+
+	pub fun TokenToPiece(self, token: llama_token, lstrip: I32, special: Bool) -> String ! LlamaError {
+		var cap: I32 = 64
+		var buf = unsafe ffi.AllocBytes(cap as I64)
+		var written = self.state.api.llama_token_to_piece(self.state.handle, token, .Some(buf as *U8), cap, lstrip, special)
+		if written < 0 {
+			unsafe ffi.Free(buf)
+			cap = -written
+			if cap <= 0 {
+				return .Err(LlamaError.FromNative(ERR_DETOKENIZE_FAILED, written, "llama_token_to_piece failed"))
+			}
+			buf = unsafe ffi.AllocBytes(cap as I64)
+			written = self.state.api.llama_token_to_piece(self.state.handle, token, .Some(buf as *U8), cap, lstrip, special)
+		}
+		defer {
+			unsafe ffi.Free(buf)
+		}
+		if written < 0 {
+			return .Err(LlamaError.FromNative(ERR_DETOKENIZE_FAILED, written, "llama_token_to_piece failed"))
+		}
+		if written == 0 { return .Ok("") }
+		.Ok(unsafe ffi.StringFromBytes(buf as *U8, written as I64))
+	}
+
+	/// Converts a sequence of `tokens` back into UTF-8 text.
+
+	pub fun Detokenize(self, tokens: List[llama_token], removeSpecial: Bool, unparseSpecial: Bool) -> String ! LlamaError {
+		let nTokens = tokens.Len()
+		if nTokens == 0 { return .Ok("") }
+
+		let tokBytes = nTokens * SizeOf[llama_token]() as I64
+		let tokBuf = unsafe ffi.AllocBytes(tokBytes)
+		defer {
+			unsafe ffi.Free(tokBuf)
+		}
+		let tokPtr = tokBuf as *llama_token
+		var i: I64 = 0
+		for i < nTokens {
+			unsafe {
+				tokPtr[i] = tokens[i]
+			}
+			i += 1
+		}
+
+		var cap: I32 = (nTokens * 8) as I32
+		if cap < 64 {
+			cap = 64
+		}
+		var outBuf = unsafe ffi.AllocBytes(cap as I64)
+		var written = self.state.api.llama_detokenize(self.state.handle, .Some(tokPtr), nTokens as I32, .Some(outBuf as *U8), cap, removeSpecial, unparseSpecial)
+		if written < 0 {
+			unsafe ffi.Free(outBuf)
+			cap = -written
+			if cap <= 0 {
+				return .Err(LlamaError.FromNative(ERR_DETOKENIZE_FAILED, written, "llama_detokenize failed"))
+			}
+			outBuf = unsafe ffi.AllocBytes(cap as I64)
+			written = self.state.api.llama_detokenize(self.state.handle, .Some(tokPtr), nTokens as I32, .Some(outBuf as *U8), cap, removeSpecial, unparseSpecial)
+		}
+		defer {
+			unsafe ffi.Free(outBuf)
+		}
+		if written < 0 {
+			return .Err(LlamaError.FromNative(ERR_DETOKENIZE_FAILED, written, "llama_detokenize failed"))
+		}
+		if written == 0 { return .Ok("") }
+		.Ok(unsafe ffi.StringFromBytes(outBuf as *U8, written as I64))
+	}
+}
+
+// --- Model ---
+
+struct ModelState {
+	api: ^Api
+	handle: ?*llama_model
+	released: Bool
+}
+
+/// Owned handle to a loaded GGUF model (`llama_model`).
+/// Use `defer model.Release()` for deterministic cleanup.
+pub struct Model {
+	state: ^ModelState
+}
+
+def Model {
+	/// Loads a GGUF model from `path` using default `ModelOptions`.
+	pub fun LoadFromFile(path: String) -> Model ! LlamaError {
+		Model.LoadFromFileWithOptions(path, ModelOptions.Default())
+	}
+
+	/// Loads a GGUF model from `path` with explicit `ModelOptions`.
+
+	pub fun LoadFromFileWithOptions(path: String, opts: ModelOptions) -> Model ! LlamaError {
+		if path == "" {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "model path must not be empty"))
+		}
+		try opts.Validate()
+
+		let api = try LoadLlamaApi("")
+		let params = opts.ApplyTo(api.llama_model_default_params())
+
+		let cpath = unsafe ffi.ToCString(path)
+		defer {
+			unsafe ffi.Free(cpath as *ffi.CVoid)
+		}
+
+		let raw = api.llama_model_load_from_file(.Some(cpath), params)
+		match raw {
+			.Some(_) => .Ok(Model{ state: box ModelState{ api: api; handle: raw; released: false } })
+			.None => .Err(LlamaError.New(ERR_MODEL_LOAD_FAILED, "failed to load GGUF model from: " + path))
+		}
+	}
+
+	/// Wraps an existing raw `llama_model` pointer.
+
+	pub fun FromRaw(api: ^Api, handle: ?*llama_model) -> Model ! LlamaError {
+		match handle {
+			.Some(_) => .Ok(Model{ state: box ModelState{ api: api; handle: handle; released: false } })
+			.None => .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "model handle is null"))
+		}
+	}
+
+	/// Returns `true` if this model has already been released.
+
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the underlying raw `llama_model` pointer, or `.None` if released.
+
+	pub fun Raw(self) -> ?*llama_model {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `llama_model`.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(_) = self.state.handle {
+			self.state.api.llama_model_free(self.state.handle)
+		}
+		self.state.handle = .None
+		self.state.released = true
+	}
+
+	/// Returns a borrowed `Vocab` view for tokenizing and detokenizing with this model.
+
+	pub fun GetVocab(self) -> Vocab ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "model has been released"))
+		}
+		let rawVocab = self.state.api.llama_model_get_vocab(self.state.handle)
+		Vocab.FromRaw(self.state.api, rawVocab)
+	}
+
+	/// Returns the model's embedding dimension (`n_embd`).
+
+	pub fun NEmbd(self) -> I32 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "model has been released"))
+		}
+		.Ok(self.state.api.llama_model_n_embd(self.state.handle))
+	}
+
+	/// Returns the total size of all tensors in the model in bytes.
+
+	pub fun SizeBytes(self) -> U64 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "model has been released"))
+		}
+		.Ok(self.state.api.llama_model_size(self.state.handle))
+	}
+
+	/// Returns the total number of parameters in the model.
+
+	pub fun NParams(self) -> U64 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "model has been released"))
+		}
+		.Ok(self.state.api.llama_model_n_params(self.state.handle))
+	}
+
+	/// Returns a human-readable description string of the model architecture and quantization.
+
+	pub fun Description(self) -> String ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "model has been released"))
+		}
+		let cap: I64 = 256
+		let buf = unsafe ffi.AllocBytes(cap)
+		defer {
+			unsafe ffi.Free(buf)
+		}
+		let written = self.state.api.llama_model_desc(self.state.handle, .Some(buf as *U8), cap as USize)
+		if written <= 0 { return .Ok("") }
+		let actual = if written as I64 < cap { written as I64 } else { cap - 1 }
+		.Ok(unsafe ffi.StringFromBytes(buf as *U8, actual))
+	}
+
+	/// Creates an inference `Context` from this model using `opts`.
+
+	pub fun CreateContext(self, opts: ContextOptions) -> Context ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "model has been released"))
+		}
+		try opts.Validate()
+
+		let params = opts.ApplyTo(self.state.api.llama_context_default_params())
+		let rawCtx = self.state.api.llama_init_from_model(self.state.handle, params)
+		match rawCtx {
+			.Some(_) => .Ok(Context{
+				state: box ContextState{ api: self.state.api; handle: rawCtx; released: false }
+			})
+			.None => .Err(LlamaError.New(ERR_CONTEXT_INIT_FAILED, "llama_init_from_model returned null"))
+		}
+	}
+}
+
+// --- Sampler Chain ---
+
+struct SamplerChainState {
+	api: ^Api
+	handle: ?*llama_sampler
+	released: Bool
+}
+
+/// Owned sampler chain (`llama_sampler`) combining penalties, filtering, temperature, and token selection.
+pub struct SamplerChain {
+	state: ^SamplerChainState
+}
+
+def SamplerChain {
+	/// Creates an empty `SamplerChain`.
+	pub fun Create(noPerf: Bool) -> SamplerChain ! LlamaError {
+		let api = try LoadLlamaApi("")
+		var params = api.llama_sampler_chain_default_params()
+		params.no_perf = noPerf
+		let raw = api.llama_sampler_chain_init(params)
+		match raw {
+			.Some(_) => .Ok(SamplerChain{
+				state: box SamplerChainState{ api: api; handle: raw; released: false }
+			})
+			.None => .Err(LlamaError.New(ERR_SAMPLER_FAILED, "llama_sampler_chain_init returned null"))
+		}
+	}
+
+	/// Creates and configures a `SamplerChain` from `SamplerOptions` and vocabulary size `nVocab`.
+
+	pub fun FromOptions(opts: SamplerOptions, nVocab: I32) -> SamplerChain ! LlamaError {
+		try opts.Validate()
+		let chain = try SamplerChain.Create(opts.noPerf)
+
+		if opts.penaltyLastN != 0 && (opts.repeatPenalty != 1.0 || opts.frequencyPenalty != 0.0 || opts.presencePenalty != 0.0) {
+			try chain.AddPenalties(nVocab, opts.penaltyLastN, opts.repeatPenalty, opts.frequencyPenalty, opts.presencePenalty)
+		}
+
+		if opts.greedy || opts.temperature == 0.0 {
+			try chain.AddGreedy()
+			return .Ok(chain)
+		}
+
+		if opts.topK > 0 {
+			try chain.AddTopK(opts.topK)
+		}
+		if opts.topP < 1.0 {
+			try chain.AddTopP(opts.topP, 1)
+		}
+		if opts.minP > 0.0 {
+			try chain.AddMinP(opts.minP, 1)
+		}
+		try chain.AddTemp(opts.temperature)
+		try chain.AddDist(opts.seed)
+		.Ok(chain)
+	}
+
+	/// Returns `true` if this sampler chain has been released.
+
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Idempotently releases the sampler chain and all owned child samplers.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(_) = self.state.handle {
+			self.state.api.llama_sampler_free(self.state.handle)
+		}
+		self.state.handle = .None
+		self.state.released = true
+	}
+
+	/// Returns the number of samplers currently in the chain.
+
+	pub fun Len(self) -> I32 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		.Ok(self.state.api.llama_sampler_chain_n(self.state.handle))
+	}
+
+	/// Appends a greedy (argmax) sampler to the chain.
+
+	pub fun AddGreedy(self) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		let smpl = self.state.api.llama_sampler_init_greedy()
+		match smpl {
+			.Some(_) => {
+				self.state.api.llama_sampler_chain_add(self.state.handle, smpl)
+				.Ok(.())
+			}
+			.None => .Err(LlamaError.New(ERR_SAMPLER_FAILED, "llama_sampler_init_greedy returned null"))
+		}
+	}
+
+	/// Appends a categorical distribution sampler with the given RNG `seed`.
+
+	pub fun AddDist(self, seed: U32) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		let smpl = self.state.api.llama_sampler_init_dist(seed)
+		match smpl {
+			.Some(_) => {
+				self.state.api.llama_sampler_chain_add(self.state.handle, smpl)
+				.Ok(.())
+			}
+			.None => .Err(LlamaError.New(ERR_SAMPLER_FAILED, "llama_sampler_init_dist returned null"))
+		}
+	}
+
+	/// Appends a top-K sampler (`k > 0`).
+
+	pub fun AddTopK(self, k: I32) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		if k <= 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "top-k must be > 0"))
+		}
+		let smpl = self.state.api.llama_sampler_init_top_k(k)
+		match smpl {
+			.Some(_) => {
+				self.state.api.llama_sampler_chain_add(self.state.handle, smpl)
+				.Ok(.())
+			}
+			.None => .Err(LlamaError.New(ERR_SAMPLER_FAILED, "llama_sampler_init_top_k returned null"))
+		}
+	}
+
+	/// Appends a nucleus (top-P) sampler (`0 < p <= 1`).
+
+	pub fun AddTopP(self, p: F32, minKeep: USize) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		if p <= 0.0 || p > 1.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "top-p must be in (0, 1]"))
+		}
+		let smpl = self.state.api.llama_sampler_init_top_p(p, minKeep)
+		match smpl {
+			.Some(_) => {
+				self.state.api.llama_sampler_chain_add(self.state.handle, smpl)
+				.Ok(.())
+			}
+			.None => .Err(LlamaError.New(ERR_SAMPLER_FAILED, "llama_sampler_init_top_p returned null"))
+		}
+	}
+
+	/// Appends a min-P sampler (`0 <= p <= 1`).
+
+	pub fun AddMinP(self, p: F32, minKeep: USize) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		if p < 0.0 || p > 1.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "min-p must be in [0, 1]"))
+		}
+		let smpl = self.state.api.llama_sampler_init_min_p(p, minKeep)
+		match smpl {
+			.Some(_) => {
+				self.state.api.llama_sampler_chain_add(self.state.handle, smpl)
+				.Ok(.())
+			}
+			.None => .Err(LlamaError.New(ERR_SAMPLER_FAILED, "llama_sampler_init_min_p returned null"))
+		}
+	}
+
+	/// Appends a temperature scaling sampler (`temp >= 0`).
+
+	pub fun AddTemp(self, temp: F32) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		if temp < 0.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "temperature must be >= 0"))
+		}
+		let smpl = self.state.api.llama_sampler_init_temp(temp)
+		match smpl {
+			.Some(_) => {
+				self.state.api.llama_sampler_chain_add(self.state.handle, smpl)
+				.Ok(.())
+			}
+			.None => .Err(LlamaError.New(ERR_SAMPLER_FAILED, "llama_sampler_init_temp returned null"))
+		}
+	}
+
+	/// Appends a repetition/frequency/presence penalties sampler.
+
+	pub fun AddPenalties(self, nVocab: I32, penaltyLastN: I32, repeatPenalty: F32, freqPenalty: F32, presentPenalty: F32) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		if nVocab <= 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "nVocab must be > 0"))
+		}
+		if penaltyLastN < -1 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "penaltyLastN must be >= -1"))
+		}
+		if repeatPenalty <= 0.0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "repeatPenalty must be > 0"))
+		}
+		let smpl = self.state.api.llama_sampler_init_penalties(nVocab, penaltyLastN, repeatPenalty, freqPenalty, presentPenalty)
+		match smpl {
+			.Some(_) => {
+				self.state.api.llama_sampler_chain_add(self.state.handle, smpl)
+				.Ok(.())
+			}
+			.None => .Err(LlamaError.New(ERR_SAMPLER_FAILED, "llama_sampler_init_penalties returned null"))
+		}
+	}
+
+	/// Accepts a token into stateful samplers (such as repetition penalties).
+
+	pub fun Accept(self, token: llama_token) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		self.state.api.llama_sampler_accept(self.state.handle, token)
+		.Ok(.())
+	}
+
+	/// Resets internal state of all samplers in the chain.
+
+	pub fun Reset(self) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		self.state.api.llama_sampler_reset(self.state.handle)
+		.Ok(.())
+	}
+
+	/// Samples the next token from `ctx` at logits index `idx` (typically `-1` for the last token).
+
+	pub fun Sample(self, ctx: Context, idx: I32) -> llama_token ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		if ctx.IsReleased() {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		.Ok(self.state.api.llama_sampler_sample(self.state.handle, ctx.Raw(), idx))
+	}
+}
+
+// --- Extended Batch (`llama_batch_ext`) ---
+
+struct BatchState {
+	api: ^Api
+	handle: ?*llama_batch_ext
+	count: I32
+	released: Bool
+}
+
+/// Owned extended token batch (`llama_batch_ext`) used with `Context.Decode` / `Context.Encode`.
+pub struct Batch {
+	state: ^BatchState
+}
+
+def Batch {
+	/// Creates a new extended batch bound to `ctx`.
+	pub fun Create(ctx: Context) -> Batch ! LlamaError {
+		if ctx.IsReleased() {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		let raw = ctx.state.api.llama_batch_ext_init(ctx.Raw())
+		match raw {
+			.Some(_) => .Ok(Batch{
+				state: box BatchState{
+				api: ctx.state.api
+				handle: raw
+				count: 0
+				released: false
+			}
+			})
+			.None => .Err(LlamaError.New(ERR_BATCH_FAILED, "llama_batch_ext_init returned null"))
+		}
+	}
+
+	/// Returns `true` if this batch has been released.
+
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the number of tokens currently added to this batch.
+
+	pub fun Len(self) -> I32 {
+		self.state.count
+	}
+
+	/// Returns the underlying raw `llama_batch_ext` pointer, or `.None` if released.
+
+	pub fun Raw(self) -> ?*llama_batch_ext {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `llama_batch_ext`.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(_) = self.state.handle {
+			self.state.api.llama_batch_ext_free(self.state.handle)
+		}
+		self.state.handle = .None
+		self.state.count = 0
+		self.state.released = true
+	}
+
+	/// Clears all tokens from the batch so it can be reused.
+
+	pub fun Clear(self) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "batch has been released"))
+		}
+		self.state.api.llama_batch_ext_clear(self.state.handle)
+		self.state.count = 0
+		.Ok(.())
+	}
+
+	/// Appends a single token to the batch for `seqId` and optionally requests output logits.
+
+	pub fun AddToken(self, seqId: llama_seq_id, token: llama_token, computeLogits: Bool) -> I32 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "batch has been released"))
+		}
+		if seqId < 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "seqId must be >= 0"))
+		}
+		let idx = self.state.api.llama_batch_ext_add_token(self.state.handle, seqId, token)
+		if idx < 0 {
+			return .Err(LlamaError.FromNative(ERR_BATCH_FAILED, idx, "llama_batch_ext_add_token failed"))
+		}
+		if computeLogits {
+			if !self.state.api.llama_batch_ext_set_output_logits(self.state.handle, idx, true) {
+				return .Err(LlamaError.New(ERR_BATCH_FAILED, "llama_batch_ext_set_output_logits failed"))
+			}
+		}
+		self.state.count += 1
+		.Ok(idx)
+	}
+
+	/// Appends all `tokens` for `seqId`; when `logitsLastOnly` is `true`, only the last token outputs logits.
+
+	pub fun AddTokens(self, seqId: llama_seq_id, tokens: List[llama_token], logitsLastOnly: Bool) -> I32 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "batch has been released"))
+		}
+		let n = tokens.Len()
+		if n == 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "tokens list must not be empty"))
+		}
+		var lastIdx: I32 = -1
+		var i: I64 = 0
+		for i < n {
+			let wantLogits = !logitsLastOnly || i == n - 1
+			lastIdx = try self.AddToken(seqId, tokens[i], wantLogits)
+			i += 1
+		}
+		.Ok(lastIdx)
+	}
+}
+
+// --- Inference Context ---
+
+struct ContextState {
+	api: ^Api
+	handle: ?*llama_context
+	released: Bool
+}
+
+/// Owned inference context (`llama_context`) holding KV cache and compute state.
+pub struct Context {
+	state: ^ContextState
+}
+
+def Context {
+	/// Returns `true` if this context has been released.
+	pub fun IsReleased(self) -> Bool {
+		self.state.released
+	}
+
+	/// Returns the underlying raw `llama_context` pointer, or `.None` if released.
+
+	pub fun Raw(self) -> ?*llama_context {
+		if self.state.released { return .None }
+		self.state.handle
+	}
+
+	/// Idempotently releases the native `llama_context`.
+
+	pub fun Release(self) {
+		if self.state.released { return }
+		if let .Some(_) = self.state.handle {
+			self.state.api.llama_free(self.state.handle)
+		}
+		self.state.handle = .None
+		self.state.released = true
+	}
+
+	/// Returns the context window size (`n_ctx`).
+
+	pub fun NCtx(self) -> U32 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		.Ok(self.state.api.llama_n_ctx(self.state.handle))
+	}
+
+	/// Returns the number of threads used for single-token generation.
+
+	pub fun NThreads(self) -> I32 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		.Ok(self.state.api.llama_n_threads(self.state.handle))
+	}
+
+	/// Returns the number of threads used for batch/prompt processing.
+
+	pub fun NThreadsBatch(self) -> I32 ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		.Ok(self.state.api.llama_n_threads_batch(self.state.handle))
+	}
+
+	/// Updates thread counts for generation and batch processing.
+
+	pub fun SetNThreads(self, nThreads: I32, nThreadsBatch: I32) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		if nThreads <= 0 || nThreadsBatch <= 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "thread counts must be > 0"))
+		}
+		self.state.api.llama_set_n_threads(self.state.handle, nThreads, nThreadsBatch)
+		.Ok(.())
+	}
+
+	/// Enables or disables embeddings output mode.
+
+	pub fun SetEmbeddings(self, enabled: Bool) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		self.state.api.llama_set_embeddings(self.state.handle, enabled)
+		.Ok(.())
+	}
+
+	/// Clears the context's KV/memory cache.
+
+	pub fun ClearMemory(self, clearData: Bool) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		let mem = self.state.api.llama_get_memory(self.state.handle)
+		self.state.api.llama_memory_clear(mem, clearData)
+		.Ok(.())
+	}
+
+	/// Creates a reusable `Batch` bound to this context.
+
+	pub fun CreateBatch(self) -> Batch ! LlamaError {
+		Batch.Create(self)
+	}
+
+	/// Executes a decode pass (`LLAMA_PROCESS_TYPE_DECODE`) for `batch`.
+
+	pub fun Decode(self, batch: Batch) -> Unit ! LlamaError {
+		self.Process(LLAMA_PROCESS_TYPE_DECODE, batch)
+	}
+
+	/// Executes an encode pass (`LLAMA_PROCESS_TYPE_ENCODE`) for `batch`.
+
+	pub fun Encode(self, batch: Batch) -> Unit ! LlamaError {
+		self.Process(LLAMA_PROCESS_TYPE_ENCODE, batch)
+	}
+
+	/// Executes `llama_process` with the specified `processType` (`ENCODE` or `DECODE`).
+
+	pub fun Process(self, processType: llama_process_type, batch: Batch) -> Unit ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		if batch.IsReleased() {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "batch has been released"))
+		}
+		if batch.Len() <= 0 {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "cannot process an empty batch"))
+		}
+		let rc = self.state.api.llama_process(self.state.handle, processType, batch.Raw())
+		if rc == 0 { return .Ok(.()) }
+		if rc == 1 {
+			return .Err(LlamaError.FromNative(ERR_KV_CACHE_FULL, rc, DecodeStatusDescription(rc)))
+		}
+		.Err(LlamaError.FromNative(ERR_DECODE_FAILED, rc, DecodeStatusDescription(rc)))
+	}
+
+	/// Runs an end-to-end prompt prefill + autoregressive token generation loop and returns the generated UTF-8 text.
+
+	pub fun Generate(self, vocab: Vocab, sampler: SamplerChain, prompt: String, opts: GenerateOptions) -> String ! LlamaError {
+		if self.state.released {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "context has been released"))
+		}
+		if sampler.IsReleased() {
+			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "sampler chain has been released"))
+		}
+		if prompt == "" {
+			return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "prompt must not be empty"))
+		}
+		try opts.Validate()
+
+		let promptTokens = try vocab.Tokenize(prompt, opts.addSpecial, opts.parseSpecial)
+		if promptTokens.Len() == 0 { return .Ok("") }
+
+		let batch = try self.CreateBatch()
+		defer {
+			batch.Release()
+		}
+
+		let lastIdx = try batch.AddTokens(opts.seqId, promptTokens, true)
+		try self.Decode(batch)
+
+		var generated = ""
+		var step: I32 = 0
+		var logitsIdx = lastIdx
+		for step < opts.maxTokens {
+			let nextToken = try sampler.Sample(self, logitsIdx)
+			if opts.stopOnEog && vocab.IsEog(nextToken) { break }
+			let piece = try vocab.TokenToPiece(nextToken, 0, false)
+			generated = generated + piece
+
+			try batch.Clear()
+			logitsIdx = try batch.AddToken(opts.seqId, nextToken, true)
+			try self.Decode(batch)
+			step += 1
+		}
+		.Ok(generated)
+	}
+}
