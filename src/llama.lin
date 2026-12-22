@@ -1,6 +1,8 @@
 //! Idiomatic high-level Lin wrappers for `llama.cpp` built on `bindgen`-generated `src/raw.lin`.
 
-import std.ffi
+import core.ffi
+import std.alloc
+import std.ffi as sffi
 
 // --- Binding Error Codes ---
 
@@ -566,9 +568,12 @@ def Vocab {
 
 	pub fun Tokenize(self, text: String, addSpecial: Bool, parseSpecial: Bool) -> List[llama_token] ! LlamaError {
 		let textLen = text.Len()
-		let ctext = unsafe ffi.ToCString(text)
+		let ctext = match sffi.ToCString(text) {
+			.Some(p) => p
+			.None => return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "text contains interior NUL byte"))
+		}
 		defer {
-			unsafe ffi.Free(ctext as *ffi.CVoid)
+			unsafe alloc.Free(ctext as *ffi.CVoid)
 		}
 
 		// Probe required token count by passing NULL buffer and 0 capacity.
@@ -580,9 +585,9 @@ def Vocab {
 		}
 
 		let byteCount = needed as I64 * SizeOf[llama_token]() as I64
-		let buf = unsafe ffi.AllocBytes(byteCount)
+		let buf = unsafe alloc.Alloc[U8](byteCount)
 		defer {
-			unsafe ffi.Free(buf)
+			unsafe alloc.Free(buf)
 		}
 		let tokPtr = buf as *llama_token
 
@@ -604,25 +609,25 @@ def Vocab {
 
 	pub fun TokenToPiece(self, token: llama_token, lstrip: I32, special: Bool) -> String ! LlamaError {
 		var cap: I32 = 64
-		var buf = unsafe ffi.AllocBytes(cap as I64)
+		var buf = unsafe alloc.Alloc[U8](cap as I64)
 		var written = self.state.api.llama_token_to_piece(self.state.handle, token, .Some(buf as *U8), cap, lstrip, special)
 		if written < 0 {
-			unsafe ffi.Free(buf)
+			unsafe alloc.Free(buf)
 			cap = -written
 			if cap <= 0 {
 				return .Err(LlamaError.FromNative(ERR_DETOKENIZE_FAILED, written, "llama_token_to_piece failed"))
 			}
-			buf = unsafe ffi.AllocBytes(cap as I64)
+			buf = unsafe alloc.Alloc[U8](cap as I64)
 			written = self.state.api.llama_token_to_piece(self.state.handle, token, .Some(buf as *U8), cap, lstrip, special)
 		}
 		defer {
-			unsafe ffi.Free(buf)
+			unsafe alloc.Free(buf)
 		}
 		if written < 0 {
 			return .Err(LlamaError.FromNative(ERR_DETOKENIZE_FAILED, written, "llama_token_to_piece failed"))
 		}
 		if written == 0 { return .Ok("") }
-		.Ok(unsafe ffi.StringFromBytes(buf as *U8, written as I64))
+		.Ok(unsafe sffi.StringFromBytes(buf as *U8, written as I64))
 	}
 
 	/// Converts a sequence of `tokens` back into UTF-8 text.
@@ -632,9 +637,9 @@ def Vocab {
 		if nTokens == 0 { return .Ok("") }
 
 		let tokBytes = nTokens * SizeOf[llama_token]() as I64
-		let tokBuf = unsafe ffi.AllocBytes(tokBytes)
+		let tokBuf = unsafe alloc.Alloc[U8](tokBytes)
 		defer {
-			unsafe ffi.Free(tokBuf)
+			unsafe alloc.Free(tokBuf)
 		}
 		let tokPtr = tokBuf as *llama_token
 		var i: I64 = 0
@@ -649,25 +654,25 @@ def Vocab {
 		if cap < 64 {
 			cap = 64
 		}
-		var outBuf = unsafe ffi.AllocBytes(cap as I64)
+		var outBuf = unsafe alloc.Alloc[U8](cap as I64)
 		var written = self.state.api.llama_detokenize(self.state.handle, .Some(tokPtr), nTokens as I32, .Some(outBuf as *U8), cap, removeSpecial, unparseSpecial)
 		if written < 0 {
-			unsafe ffi.Free(outBuf)
+			unsafe alloc.Free(outBuf)
 			cap = -written
 			if cap <= 0 {
 				return .Err(LlamaError.FromNative(ERR_DETOKENIZE_FAILED, written, "llama_detokenize failed"))
 			}
-			outBuf = unsafe ffi.AllocBytes(cap as I64)
+			outBuf = unsafe alloc.Alloc[U8](cap as I64)
 			written = self.state.api.llama_detokenize(self.state.handle, .Some(tokPtr), nTokens as I32, .Some(outBuf as *U8), cap, removeSpecial, unparseSpecial)
 		}
 		defer {
-			unsafe ffi.Free(outBuf)
+			unsafe alloc.Free(outBuf)
 		}
 		if written < 0 {
 			return .Err(LlamaError.FromNative(ERR_DETOKENIZE_FAILED, written, "llama_detokenize failed"))
 		}
 		if written == 0 { return .Ok("") }
-		.Ok(unsafe ffi.StringFromBytes(outBuf as *U8, written as I64))
+		.Ok(unsafe sffi.StringFromBytes(outBuf as *U8, written as I64))
 	}
 }
 
@@ -702,9 +707,12 @@ def Model {
 		let api = try LoadLlamaApi("")
 		let params = opts.ApplyTo(api.llama_model_default_params())
 
-		let cpath = unsafe ffi.ToCString(path)
+		let cpath = match sffi.ToCString(path) {
+			.Some(p) => p
+			.None => return .Err(LlamaError.New(ERR_INVALID_ARGUMENT, "model path contains interior NUL byte"))
+		}
 		defer {
-			unsafe ffi.Free(cpath as *ffi.CVoid)
+			unsafe alloc.Free(cpath as *ffi.CVoid)
 		}
 
 		let raw = api.llama_model_load_from_file(.Some(cpath), params)
@@ -791,14 +799,14 @@ def Model {
 			return .Err(LlamaError.New(ERR_OBJECT_RELEASED, "model has been released"))
 		}
 		let cap: I64 = 256
-		let buf = unsafe ffi.AllocBytes(cap)
+		let buf = unsafe alloc.Alloc[U8](cap)
 		defer {
-			unsafe ffi.Free(buf)
+			unsafe alloc.Free(buf)
 		}
 		let written = self.state.api.llama_model_desc(self.state.handle, .Some(buf as *U8), cap as USize)
 		if written <= 0 { return .Ok("") }
 		let actual = if written as I64 < cap { written as I64 } else { cap - 1 }
-		.Ok(unsafe ffi.StringFromBytes(buf as *U8, actual))
+		.Ok(unsafe sffi.StringFromBytes(buf as *U8, actual))
 	}
 
 	/// Creates an inference `Context` from this model using `opts`.
@@ -1093,11 +1101,11 @@ def Batch {
 		match raw {
 			.Some(_) => .Ok(Batch{
 				state: box BatchState{
-				api: ctx.state.api
-				handle: raw
-				count: 0
-				released: false
-			}
+					api: ctx.state.api
+					handle: raw
+					count: 0
+					released: false
+				}
 			})
 			.None => .Err(LlamaError.New(ERR_BATCH_FAILED, "llama_batch_ext_init returned null"))
 		}
